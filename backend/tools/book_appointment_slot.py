@@ -8,8 +8,10 @@ from dataclasses import dataclass, asdict
 from typing import Optional
 
 from strands import tool
+from strands.types.tools import ToolContext
 
 from clients.dynamodb_client import DynamoDBClient
+from patient_session import get_patient_session
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +36,10 @@ class BookingResult:
     new_appointment_details: Optional[dict]
 
 
-@tool
-def book_appointment_slot(appointment_id: str, slot_id: str) -> dict:
+@tool(context=True)
+def book_appointment_slot(
+    appointment_id: str, slot_id: str, *, tool_context: ToolContext
+) -> dict:
     """Book a selected time slot to reschedule an appointment.
 
     Use this tool after the patient has selected a specific time slot from
@@ -50,23 +54,24 @@ def book_appointment_slot(appointment_id: str, slot_id: str) -> dict:
         Dictionary with booking result and new appointment details
     """
     logger.info("Booking slot for appointment")
+    patient_id = get_patient_session(tool_context).require_patient_id()
 
     db = get_db_client()
 
     # Verify the appointment exists
-    appointment = db.get_appointment(appointment_id)
+    appointment = db.get_owned_appointment(appointment_id, patient_id=patient_id)
 
     if not appointment:
         result = BookingResult(
             success=False,
-            message="Appointment not found. Please verify the appointment ID.",
+            message="Unable to access this appointment.",
             new_appointment_details=None,
         )
         logger.warning("Appointment not found for booking")
         return asdict(result)
 
     # Book the slot (this also updates the appointment)
-    booking_result = db.book_slot(slot_id, appointment_id)
+    booking_result = db.book_slot(slot_id, appointment_id, patient_id=patient_id)
 
     if not booking_result.get("success"):
         result = BookingResult(

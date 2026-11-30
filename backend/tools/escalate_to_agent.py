@@ -9,9 +9,11 @@ from dataclasses import dataclass, asdict
 from typing import Optional
 
 from strands import tool
+from strands.types.tools import ToolContext
 
 from clients.dynamodb_client import DynamoDBClient
 from clients.sns_client import SNSClient
+from patient_session import get_patient_session
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +52,10 @@ class EscalationResult:
     reference_number: Optional[str]
 
 
-@tool
-def escalate_to_agent(appointment_id: str, reason: str) -> dict:
+@tool(context=True)
+def escalate_to_agent(
+    appointment_id: str, reason: str, *, tool_context: ToolContext
+) -> dict:
     """Flag the call for follow-up by a live healthcare agent.
 
     Use this tool when:
@@ -61,9 +65,13 @@ def escalate_to_agent(appointment_id: str, reason: str) -> dict:
     - The patient has complex medical questions
 
     This does NOT transfer to a live agent immediately. Instead, it:
-    1. Updates the appointment status to "Escalated"
+    1. Updates an authenticated patient's own appointment to "Escalated"
     2. Sends an SNS notification to healthcare staff
-    3. Returns a reference number for the patient to use when staff calls back
+    3. Returns a reference number without promising a callback time
+
+    For unauthenticated requests, use "UNKNOWN" or an empty appointment ID.
+    These requests are sent without patient or appointment identifiers.
+    Any other appointment ID requires authentication and ownership.
 
     Args:
         appointment_id: ID of the appointment (or "UNKNOWN" if not authenticated)
@@ -74,31 +82,44 @@ def escalate_to_agent(appointment_id: str, reason: str) -> dict:
     """
     logger.info("Flagging call for follow-up")
 
-    db = get_db_client()
-    sns = get_sns_client()
+    session = get_patient_session(tool_context)
 
     # Generate short reference number for voice conversation
     reference_number = generate_short_reference_number()
 
-    # Get patient info if we have a valid appointment
-    patient_id = None
-    patient_name = "Unknown Patient"
-
-    if appointment_id and appointment_id != "UNKNOWN":
-        appointment = db.get_appointment(appointment_id)
-        if appointment:
-            patient_id = appointment.get("PatientId")
-            patient_name = appointment.get("PatientName", patient_name)
-
-            # Update appointment status to Escalated with reference number
-            db.update_appointment_status(
-                appointment_id,
-                "Escalated",
-                notes=f"Escalation reason: {reason}. Reference: {reference_number}",
-            )
+    patient_id = session.patient_id
+    if not patient_id:
+        # Anonymous help is explicit; never downgrade a real ID to anonymous.
+        if appointment_id and appointment_id != "UNKNOWN":
+            return asdict(EscalationResult(
+                success=False, message="Patient authentication is required.",
+                reference_number=None,
+            ))
+        appointment_id = "UNKNOWN"
+    elif appointment_id and appointment_id != "UNKNOWN":
+        db = get_db_client()
+        appointment = db.get_owned_appointment(appointment_id, patient_id=patient_id)
+        if not appointment:
+            return asdict(EscalationResult(
+                success=False, message="Unable to access this appointment.",
+                reference_number=None,
+            ))
+        if not db.update_appointment_status(
+            appointment_id,
+            "Escalated",
+            notes=f"Escalation reason: {reason}. Reference: {reference_number}",
+            patient_id=patient_id,
+        ):
+            return asdict(EscalationResult(
+                success=False, message="Unable to update this appointment.",
+                reference_number=None,
+            ))
+    else:
+        appointment_id = "UNKNOWN"
 
     # Publish escalation notification
     try:
+        sns = get_sns_client()
         message_id = sns.publish_escalation(
             appointment_id=appointment_id,
             patient_id=patient_id or "UNKNOWN",
@@ -107,7 +128,7 @@ def escalate_to_agent(appointment_id: str, reason: str) -> dict:
 
         result = EscalationResult(
             success=True,
-            message="I've noted your request and a healthcare representative will call you back within 24 hours. Is there anything else I can help you with before we end this call?",
+            message="I've sent your request to our healthcare team. Please call our main line at 1-800-555-ACME if you need to speak with someone directly.",
             reference_number=reference_number,  # Kept internally for tracking
         )
 

@@ -8,8 +8,10 @@ from dataclasses import dataclass, asdict
 from typing import Optional
 
 from strands import tool
+from strands.types.tools import ToolContext
 
 from clients.dynamodb_client import DynamoDBClient
+from patient_session import get_patient_session
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +36,8 @@ class ConfirmationResult:
     appointment_details: Optional[dict]
 
 
-@tool
-def confirm_appointment(appointment_id: str) -> dict:
+@tool(context=True)
+def confirm_appointment(appointment_id: str, *, tool_context: ToolContext) -> dict:
     """Confirm a patient's upcoming appointment.
 
     Use this tool when the patient wants to confirm their upcoming appointment.
@@ -48,16 +50,17 @@ def confirm_appointment(appointment_id: str) -> dict:
         Dictionary with confirmation result and updated appointment details
     """
     logger.info("Confirming appointment")
+    patient_id = get_patient_session(tool_context).require_patient_id()
 
     db = get_db_client()
 
     # Get current appointment
-    appointment = db.get_appointment(appointment_id)
+    appointment = db.get_owned_appointment(appointment_id, patient_id=patient_id)
 
     if not appointment:
         result = ConfirmationResult(
             success=False,
-            message="Appointment not found. Please verify the appointment ID.",
+            message="Unable to access this appointment.",
             appointment_details=None,
         )
         logger.warning("Appointment not found for confirmation")
@@ -90,7 +93,9 @@ def confirm_appointment(appointment_id: str) -> dict:
         return asdict(result)
 
     # Update status to Confirmed
-    success = db.update_appointment_status(appointment_id, "Confirmed")
+    success = db.update_appointment_status(
+        appointment_id, "Confirmed", patient_id=patient_id
+    )
 
     if not success:
         result = ConfirmationResult(

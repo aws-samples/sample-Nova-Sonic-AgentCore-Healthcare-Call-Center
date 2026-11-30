@@ -5,7 +5,7 @@ An AI-powered outbound call system for healthcare appointment management. Uses A
 ## Features
 
 - **Natural speech-to-speech interactions** using Amazon Nova 2 Sonic
-- **Secure patient authentication** using patient name and last 4 digits of SSN
+- **Patient authentication** using patient name and last 4 digits of SSN; appointment tools only act on the authenticated patient's own appointments
 - **Appointment management** — confirm, cancel, or reschedule with context awareness
 - **Health information gathering** for upcoming appointments
 - **Escalation to a live agent** with SNS notification
@@ -98,6 +98,7 @@ See the [Deployment Guide](docs/DEPLOYMENT.md) for step-by-step setup instructio
 
 - This is a reference implementation for demonstration purposes only.
 - Both the frontend and backend are sample implementations not intended for production use without modification.
+- Cognito sign-in only grants access to the demo; it does not identify the patient on a call. For convenience, the demo UI lists every synthetic patient's name and SSN last 4 so you can role-play any of them. Remove this patient list and the Cognito role's read access to the Patients table before using real patient data.
 - Before deploying to production, conduct a thorough security review and HIPAA compliance assessment tailored to your organization's requirements.
 
 ## License

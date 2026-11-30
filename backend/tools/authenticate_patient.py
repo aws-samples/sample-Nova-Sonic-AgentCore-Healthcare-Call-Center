@@ -8,8 +8,10 @@ from dataclasses import dataclass, asdict
 from typing import Dict, Optional
 
 from strands import tool
+from strands.types.tools import ToolContext
 
 from clients.dynamodb_client import DynamoDBClient
+from patient_session import get_patient_session
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +43,10 @@ class AuthenticationResult:
     message: str
 
 
-@tool
-def authenticate_patient(first_name: str, last_name: str, ssn_last_four: str) -> dict:
+@tool(context=True)
+def authenticate_patient(
+    first_name: str, last_name: str, ssn_last_four: str, *, tool_context: ToolContext
+) -> dict:
     """Verify a patient's identity when they provide their name and last 4 digits of their SSN.
 
     Use this tool at the start of every call to authenticate the patient before
@@ -58,6 +62,8 @@ def authenticate_patient(first_name: str, last_name: str, ssn_last_four: str) ->
         Dictionary with authentication result including patient and appointment details
     """
     logger.info("Authenticating patient")
+    session = get_patient_session(tool_context)
+    session.patient_id = None
 
     # Rate limiting: track failed attempts per name combination
     attempt_key = f"{first_name.strip().lower()}:{last_name.strip().lower()}"
@@ -101,6 +107,12 @@ def authenticate_patient(first_name: str, last_name: str, ssn_last_four: str) ->
     _failed_attempts.pop(attempt_key, None)
 
     patient_id = patient.get("PatientId")
+    if not isinstance(patient_id, str) or not patient_id.strip():
+        return asdict(AuthenticationResult(
+            success=False, patient_id=None, patient_name=None,
+            appointment_id=None, appointment_details=None,
+            message="Authentication failed. Please contact our office for assistance.",
+        ))
     patient_name = (
         f"{patient.get('FirstName', '')} {patient.get('LastName', '')}".strip()
     )
@@ -108,11 +120,21 @@ def authenticate_patient(first_name: str, last_name: str, ssn_last_four: str) ->
     # Get patient's upcoming appointments
     appointments = db.get_patient_appointments(patient_id)
 
-    # Filter to only scheduled/confirmed appointments
+    # The GSI can contain old ownership/details. Treat it only as candidate IDs
+    # and authorize against current, strongly consistent base-table records.
     valid_statuses = ["Scheduled", "Confirmed", "Rescheduled"]
-    upcoming = [a for a in appointments if a.get("Status") in valid_statuses]
+    upcoming = []
+    for candidate in appointments:
+        candidate_id = candidate.get("AppointmentId")
+        if not isinstance(candidate_id, str) or not candidate_id.strip():
+            continue
+        current = db.get_owned_appointment(candidate_id, patient_id=patient_id)
+        if current and current.get("Status") in valid_statuses:
+            upcoming.append(current)
+            break
 
     if not upcoming:
+        session.authenticate(patient_id)
         result = AuthenticationResult(
             success=True,
             patient_id=patient_id,
@@ -145,4 +167,5 @@ def authenticate_patient(first_name: str, last_name: str, ssn_last_four: str) ->
     )
 
     logger.info("Authentication successful")
+    session.authenticate(patient_id)
     return asdict(result)

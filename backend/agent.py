@@ -26,6 +26,7 @@ from strands.experimental.bidi import BidiAgent
 from strands.experimental.bidi.models import BidiNovaSonicModel
 
 from tools import get_all_tools
+from patient_session import PatientSession
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,7 @@ async def websocket_endpoint(websocket: WebSocket):
     )
 
     logger.info("WebSocket connection initiated")
+    patient_session = PatientSession()
 
     try:
         # Accept the WebSocket connection
@@ -180,6 +182,7 @@ async def websocket_endpoint(websocket: WebSocket):
             model=model,
             tools=tools,
             system_prompt=system_prompt,
+            hooks=[patient_session],
         )
         logger.info("BidiAgent created successfully")
 
@@ -219,6 +222,7 @@ async def websocket_endpoint(websocket: WebSocket):
         await agent.run(
             inputs=[receive_and_convert],
             outputs=[websocket.send_json],
+            invocation_state={"patient_session": patient_session},
         )
         logger.info("agent.run() completed normally")
 
@@ -237,6 +241,7 @@ async def websocket_endpoint(websocket: WebSocket):
         except Exception:
             pass
     finally:
+        patient_session.close()
         logger.info("WebSocket session ended")
 
 

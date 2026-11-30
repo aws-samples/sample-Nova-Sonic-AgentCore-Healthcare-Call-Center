@@ -8,8 +8,10 @@ from dataclasses import dataclass, asdict
 from typing import List, Optional
 
 from strands import tool
+from strands.types.tools import ToolContext
 
 from clients.dynamodb_client import DynamoDBClient
+from patient_session import get_patient_session
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +46,10 @@ class AvailableSlotsResult:
     slots: Optional[List[dict]]
 
 
-@tool
-def find_available_slots(appointment_id: str, preferred_date: str) -> dict:
+@tool(context=True)
+def find_available_slots(
+    appointment_id: str, preferred_date: str, *, tool_context: ToolContext
+) -> dict:
     """Search for available appointment slots for rescheduling.
 
     Use this tool when a patient wants to reschedule their appointment.
@@ -62,16 +66,17 @@ def find_available_slots(appointment_id: str, preferred_date: str) -> dict:
         Dictionary with list of available time slots for the date
     """
     logger.info("Finding available slots for appointment")
+    patient_id = get_patient_session(tool_context).require_patient_id()
 
     db = get_db_client()
 
     # Get the current appointment to find the provider
-    appointment = db.get_appointment(appointment_id)
+    appointment = db.get_owned_appointment(appointment_id, patient_id=patient_id)
 
     if not appointment:
         result = AvailableSlotsResult(
             success=False,
-            message="Appointment not found. Please verify the appointment ID.",
+            message="Unable to access this appointment.",
             slots=None,
         )
         logger.warning("Appointment not found for slot search")
