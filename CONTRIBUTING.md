@@ -40,6 +40,21 @@ GitHub provides additional document on [forking a repository](https://help.githu
 [creating a pull request](https://help.github.com/articles/creating-a-pull-request/).
 
 
+## Running backend tests
+
+In a Python 3.12 virtual environment (PyAudio needs PortAudio headers; on Ubuntu
+install `portaudio19-dev`, on macOS `brew install portaudio`):
+
+```bash
+python -m pip install -r backend/requirements.txt -r backend/requirements-test.txt
+python -m pytest -q -p no:cacheprovider
+```
+
+The tests need no AWS credentials. They use synthetic data and mocked AWS
+services to verify patient ownership, call isolation, and conditional booking
+writes through real Strands tool dispatch. They do not cover browser/audio E2E
+or deployed AWS behavior.
+
 ## Finding contributions to work on
 Looking at the existing issues is a great way to find something to contribute on. As our projects, by default, use the default GitHub issue labels (enhancement/bug/duplicate/help wanted/invalid/question/wontfix), looking at any 'help wanted' issues is a great place to start.
 

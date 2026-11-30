@@ -8,8 +8,10 @@ from dataclasses import dataclass, asdict
 from typing import Optional
 
 from strands import tool
+from strands.types.tools import ToolContext
 
 from clients.dynamodb_client import DynamoDBClient
+from patient_session import get_patient_session
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +35,10 @@ class HealthInfoResult:
     message: str
 
 
-@tool
-def record_health_update(appointment_id: str, health_update: str) -> dict:
+@tool(context=True)
+def record_health_update(
+    appointment_id: str, health_update: str, *, tool_context: ToolContext
+) -> dict:
     """Record health updates or concerns for the patient's upcoming visit.
 
     Use this tool to record any health updates or concerns the patient
@@ -49,23 +53,24 @@ def record_health_update(appointment_id: str, health_update: str) -> dict:
         Dictionary with result of recording the update
     """
     logger.info("Recording health update for appointment")
+    patient_id = get_patient_session(tool_context).require_patient_id()
 
     db = get_db_client()
 
     # Verify the appointment exists
-    appointment = db.get_appointment(appointment_id)
+    appointment = db.get_owned_appointment(appointment_id, patient_id=patient_id)
 
     if not appointment:
         result = HealthInfoResult(
             success=False,
-            message="Appointment not found. Please verify the appointment ID.",
+            message="Unable to access this appointment.",
         )
         logger.warning("Appointment not found for health update")
         return asdict(result)
 
     # Append health update to appointment notes
     notes = f"Patient health update: {health_update}"
-    success = db.update_appointment_notes(appointment_id, notes)
+    success = db.update_appointment_notes(appointment_id, notes, patient_id=patient_id)
 
     if not success:
         result = HealthInfoResult(

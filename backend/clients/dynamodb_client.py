@@ -90,8 +90,10 @@ class DynamoDBClient:
             logger.error("Error looking up patient: %s", e)
             return None
 
-    def get_appointment(self, appointment_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieve appointment by ID.
+    def _get_appointment(self, appointment_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve appointment by ID with no ownership check.
+
+        Tools must call get_owned_appointment instead.
 
         Args:
             appointment_id: Appointment ID
@@ -101,7 +103,7 @@ class DynamoDBClient:
         """
         try:
             response = self.appointments_table.get_item(
-                Key={"AppointmentId": appointment_id}
+                Key={"AppointmentId": appointment_id}, ConsistentRead=True
             )
             appointment = response.get("Item")
 
@@ -141,8 +143,20 @@ class DynamoDBClient:
             logger.error("Error retrieving appointments for patient: %s", e)
             return []
 
+    def get_owned_appointment(
+        self, appointment_id: str, *, patient_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Return an appointment only for a nonempty, authenticated owner."""
+        if not isinstance(patient_id, str) or not patient_id.strip():
+            return None
+        appointment = self._get_appointment(appointment_id)
+        if appointment and appointment.get("PatientId") == patient_id:
+            return appointment
+        return None
+
     def update_appointment_status(
-        self, appointment_id: str, status: str, notes: Optional[str] = None
+        self, appointment_id: str, status: str, notes: Optional[str] = None,
+        *, patient_id: str
     ) -> bool:
         """Update appointment status.
 
@@ -150,14 +164,17 @@ class DynamoDBClient:
             appointment_id: Appointment ID
             status: New status (Confirmed/Cancelled/Rescheduled/Escalated)
             notes: Optional notes to append
+            patient_id: Authenticated owner from the server's call state
 
         Returns:
             True if update successful
         """
+        if not isinstance(patient_id, str) or not patient_id.strip():
+            return False
         try:
             update_expr = "SET #status = :status"
             expr_names = {"#status": "Status"}
-            expr_values = {":status": status}
+            expr_values = {":status": status, ":patient_id": patient_id}
 
             if notes:
                 update_expr += (
@@ -171,6 +188,7 @@ class DynamoDBClient:
             self.appointments_table.update_item(
                 Key={"AppointmentId": appointment_id},
                 UpdateExpression=update_expr,
+                ConditionExpression="attribute_exists(AppointmentId) AND PatientId = :patient_id",
                 ExpressionAttributeNames=expr_names,
                 ExpressionAttributeValues=expr_values,
             )
@@ -182,21 +200,28 @@ class DynamoDBClient:
             logger.error("Error updating appointment status: %s", e)
             return False
 
-    def update_appointment_notes(self, appointment_id: str, notes: str) -> bool:
+    def update_appointment_notes(
+        self, appointment_id: str, notes: str, *, patient_id: str
+    ) -> bool:
         """Append notes to appointment record.
 
         Args:
             appointment_id: Appointment ID
             notes: Notes to append
+            patient_id: Authenticated owner from the server's call state
 
         Returns:
             True if update successful
         """
+        if not isinstance(patient_id, str) or not patient_id.strip():
+            return False
         try:
             self.appointments_table.update_item(
                 Key={"AppointmentId": appointment_id},
                 UpdateExpression="SET Notes = list_append(if_not_exists(Notes, :empty_list), :note)",
+                ConditionExpression="attribute_exists(AppointmentId) AND PatientId = :patient_id",
                 ExpressionAttributeValues={
+                    ":patient_id": patient_id,
                     ":empty_list": [],
                     ":note": [{"timestamp": datetime.now().isoformat(), "note": notes}],
                 },
@@ -256,16 +281,21 @@ class DynamoDBClient:
                 "message": f"Error querying slots: {str(e)}",
             }
 
-    def book_slot(self, slot_id: str, appointment_id: str) -> Dict[str, Any]:
+    def book_slot(
+        self, slot_id: str, appointment_id: str, *, patient_id: str
+    ) -> Dict[str, Any]:
         """Book an available slot for appointment.
 
         Args:
             slot_id: Slot ID to book
             appointment_id: Appointment to reschedule
+            patient_id: Authenticated owner from the server's call state
 
         Returns:
             Dict with success status and new appointment details
         """
+        if not self.get_owned_appointment(appointment_id, patient_id=patient_id):
+            return {"success": False, "message": "Unable to access this appointment."}
         try:
             # Get the slot details
             slot_response = self.available_slots_table.get_item(Key={"SlotId": slot_id})
@@ -277,32 +307,39 @@ class DynamoDBClient:
             if not slot.get("Available", False):
                 return {"success": False, "message": "Slot is no longer available"}
 
-            # Atomically mark slot as unavailable (prevents double-booking)
-            try:
-                self.available_slots_table.update_item(
-                    Key={"SlotId": slot_id},
-                    UpdateExpression="SET Available = :unavailable",
-                    ConditionExpression="Available = :available",
-                    ExpressionAttributeValues={
-                        ":unavailable": False,
-                        ":available": True,
+            # These two writes must share the ownership decision: a rejected
+            # appointment update must not consume a slot. Broader rescheduling
+            # rules (provider/status validation, old slot release) are separate.
+            # The resource's client serializes native Python DynamoDB values.
+            self.dynamodb.meta.client.transact_write_items(
+                TransactItems=[
+                    {
+                        "Update": {
+                            "TableName": self.available_slots_table.name,
+                            "Key": {"SlotId": slot_id},
+                            "UpdateExpression": "SET Available = :unavailable",
+                            "ConditionExpression": "Available = :available",
+                            "ExpressionAttributeValues": {
+                                ":unavailable": False, ":available": True,
+                            },
+                        }
                     },
-                )
-            except ClientError as e:
-                if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
-                    return {"success": False, "message": "Slot is no longer available"}
-                raise
-
-            # Update the appointment with new slot details
-            self.appointments_table.update_item(
-                Key={"AppointmentId": appointment_id},
-                UpdateExpression="SET AppointmentDate = :date, AppointmentTime = :time, #status = :status",
-                ExpressionAttributeNames={"#status": "Status"},
-                ExpressionAttributeValues={
-                    ":date": slot.get("SlotDate"),
-                    ":time": slot.get("SlotTime"),
-                    ":status": "Rescheduled",
-                },
+                    {
+                        "Update": {
+                            "TableName": self.appointments_table.name,
+                            "Key": {"AppointmentId": appointment_id},
+                            "UpdateExpression": "SET AppointmentDate = :date, AppointmentTime = :time, #status = :status",
+                            "ConditionExpression": "attribute_exists(AppointmentId) AND PatientId = :patient_id",
+                            "ExpressionAttributeNames": {"#status": "Status"},
+                            "ExpressionAttributeValues": {
+                                ":patient_id": patient_id,
+                                ":date": slot.get("SlotDate"),
+                                ":time": slot.get("SlotTime"),
+                                ":status": "Rescheduled",
+                            },
+                        }
+                    },
+                ]
             )
 
             logger.info("Slot booked successfully for appointment")
@@ -318,7 +355,7 @@ class DynamoDBClient:
 
         except ClientError as e:
             logger.error("Error booking slot: %s", e)
-            return {"success": False, "message": f"Error booking slot: {str(e)}"}
+            return {"success": False, "message": "Unable to book this appointment."}
 
     def _normalize_name(self, name: str) -> str:
         """Normalize patient name to Title Case.
