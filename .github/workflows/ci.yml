@@ -1,0 +1,68 @@
+name: Basic validation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run build
+      - name: Type-check Vite configuration
+        run: ./node_modules/.bin/tsc -p tsconfig.node.json --noEmit --tsBuildInfoFile node_modules/.cache/tsconfig.node.tsbuildinfo
+
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-test.txt
+            infrastructure/requirements.txt
+            requirements-ci.txt
+      - name: Install PortAudio build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev portaudio19-dev
+      - name: Install Python dependencies
+        run: python -m pip install -r backend/requirements.txt -r infrastructure/requirements.txt -r requirements-ci.txt -r backend/requirements-test.txt
+      - run: python -m pip check
+      - run: python -m ruff check --no-cache backend infrastructure
+      - run: python -m compileall -q backend infrastructure
+      - name: Check backend imports
+        env:
+          PYTHONPATH: backend
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: python -c "import agent"
+      - name: Run offline backend regression tests
+        run: python -m pytest -q -p no:cacheprovider
