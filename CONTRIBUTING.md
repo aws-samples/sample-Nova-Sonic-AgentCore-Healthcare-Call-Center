@@ -40,20 +40,45 @@ GitHub provides additional document on [forking a repository](https://help.githu
 [creating a pull request](https://help.github.com/articles/creating-a-pull-request/).
 
 
-## Running backend tests
+## Local validation
 
-In a Python 3.12 virtual environment (PyAudio needs PortAudio headers; on Ubuntu
-install `portaudio19-dev`, on macOS `brew install portaudio`):
+CI uses Node.js 22 and Python 3.12. Run these checks before submitting a change:
 
 ```bash
-python -m pip install -r backend/requirements.txt -r backend/requirements-test.txt
+cd frontend
+npm ci --no-audit --no-fund
+npm run lint
+npm run build
+./node_modules/.bin/tsc -p tsconfig.node.json --noEmit --tsBuildInfoFile node_modules/.cache/tsconfig.node.tsbuildinfo
+cd ..
+```
+
+In a Python 3.12 virtual environment, install the backend, infrastructure, CI, and
+test requirements together. On Ubuntu, first install `gcc`, `libc6-dev`, and
+`portaudio19-dev`; on macOS, install PortAudio and the Xcode command-line tools.
+
+```bash
+python -m pip install -r backend/requirements.txt -r infrastructure/requirements.txt -r requirements-ci.txt -r backend/requirements-test.txt
+python -m pip check
+python -m ruff check --no-cache backend infrastructure
+python -m compileall -q backend infrastructure
+PYTHONPATH=backend AWS_EC2_METADATA_DISABLED=true python -c "import agent"
 python -m pytest -q -p no:cacheprovider
 ```
 
-The tests need no AWS credentials. They use synthetic data and mocked AWS
-services to verify patient ownership, call isolation, and conditional booking
-writes through real Strands tool dispatch. They do not cover browser/audio E2E
-or deployed AWS behavior.
+These checks need no AWS credentials. They check installation, lint, types,
+build output, and Python imports. The backend tests use synthetic data to verify
+patient ownership, call isolation, denied-call side effects, and conditional
+booking writes through real Strands tool dispatch with mocked AWS services.
+There is no automated browser or audio E2E coverage. Docker builds, CDK synthesis,
+and deployed AWS behavior are not checked.
+
+CI uses the same Ruff version as `.pre-commit-config.yaml` without automatic
+fixes. The existing pre-commit formatter and pylint checks still have baseline
+failures that need a separate cleanup before they can become CI gates.
+
+The frontend's Ajv and minimatch overrides are scoped to the major versions
+requested by their consumers. Forcing a newer major globally breaks ESLint 8.
 
 ## Finding contributions to work on
 Looking at the existing issues is a great way to find something to contribute on. As our projects, by default, use the default GitHub issue labels (enhancement/bug/duplicate/help wanted/invalid/question/wontfix), looking at any 'help wanted' issues is a great place to start.
